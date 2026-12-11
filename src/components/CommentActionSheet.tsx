@@ -4,7 +4,7 @@ import * as Clipboard from "expo-clipboard";
 import { useRouter, type Href } from "expo-router";
 import type { LucideIcon } from "lucide-react-native";
 import { Ban, Copy, EyeOff, TriangleAlert } from "lucide-react-native";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Modal,
@@ -93,6 +93,31 @@ export interface CommentActionSheetProps {
 }
 
 /**
+ * Ownership information for the currently displayed action sheet.
+ *
+ * A generation changes whenever the selected sheet session changes.
+ * Mutations capture the generation at submission time.
+ */
+interface SheetOwnership {
+  visible: boolean;
+  commentId: string;
+  commentAuthorId: string;
+  contentType: CommentContentType;
+  generation: number;
+}
+
+/**
+ * Variables captured by a hide mutation.
+ *
+ * These values remain associated with the original mutation even
+ * if the component receives different props before it resumes.
+ */
+interface HideMutationVariables {
+  commentId: string;
+  generation: number;
+}
+
+/**
  * Removes a comment/reply from cached React Query data without requiring
  * the query to be enabled or refetched.
  *
@@ -175,6 +200,89 @@ const CommentActionSheet = ({
   const [isBlocking, setIsBlocking] = useState(false);
 
   // ==========================================================
+  // SHEET OWNERSHIP
+  // ==========================================================
+
+  /**
+   * Tracks which action-sheet session currently owns the UI.
+   *
+   * The generation changes when:
+   * - The sheet becomes visible or invisible.
+   * - A different comment/reply is selected.
+   * - A different author is selected.
+   * - The content type changes.
+   *
+   * This prevents an old paused mutation from affecting a newer sheet.
+   */
+  const sheetOwnershipRef = useRef<SheetOwnership>({
+    visible,
+    commentId,
+    commentAuthorId,
+    contentType,
+    generation: 0,
+  });
+
+  /**
+   * Synchronize ownership with the current props.
+   *
+   * This also handles dismissals or selection changes initiated
+   * by the parent component rather than this action sheet.
+   */
+  const currentOwnership = sheetOwnershipRef.current;
+
+  if (
+    currentOwnership.visible !== visible ||
+    currentOwnership.commentId !== commentId ||
+    currentOwnership.commentAuthorId !== commentAuthorId ||
+    currentOwnership.contentType !== contentType
+  ) {
+    sheetOwnershipRef.current = {
+      visible,
+      commentId,
+      commentAuthorId,
+      contentType,
+      generation: currentOwnership.generation + 1,
+    };
+  }
+
+  /**
+   * Checks whether a mutation still belongs to the currently
+   * visible action-sheet session.
+   */
+  const ownsCurrentSheet = useCallback(
+    (generation: number, targetCommentId: string): boolean => {
+      const ownership = sheetOwnershipRef.current;
+
+      return (
+        ownership.visible &&
+        ownership.generation === generation &&
+        ownership.commentId === targetCommentId
+      );
+    },
+    [],
+  );
+
+  /**
+   * Dismisses the current sheet and immediately invalidates its ownership.
+   *
+   * Updating the ref synchronously is important. It prevents a paused
+   * mutation from being considered the owner after dismissal.
+   */
+  const closeCurrentSheet = useCallback(() => {
+    const ownership = sheetOwnershipRef.current;
+
+    if (ownership.visible) {
+      sheetOwnershipRef.current = {
+        ...ownership,
+        visible: false,
+        generation: ownership.generation + 1,
+      };
+    }
+
+    onClose();
+  }, [onClose]);
+
+  // ==========================================================
   // RESPONSIVE DIMENSIONS
   // ==========================================================
 
@@ -188,79 +296,138 @@ const CommentActionSheet = ({
   // HIDE COMMENT MUTATION
   // ==========================================================
 
-  const hideCommentMutation = useMutation({
-    mutationFn: async (): Promise<void> => {
-      await onHideComment(commentId);
-    },
+  const hideCommentMutation = useMutation<void, unknown, HideMutationVariables>(
+    {
+      mutationFn: async (variables): Promise<void> => {
+        // Always use the comment ID captured when the mutation
+        // was submitted, never the component's potentially newer props.
+        await onHideComment(variables.commentId);
+      },
 
-    onSuccess: () => {
-      // Remove the hidden comment/reply from all matching cached comment queries.
-      // This also updates inactive and disabled queries.
-      queryClient.setQueriesData<unknown>(
-        { queryKey: ["comments"] },
-        (cachedData: unknown) =>
-          removeCommentFromCachedData(cachedData, commentId),
-      );
+      onSuccess: (_data, variables) => {
+        const targetCommentId = variables.commentId;
 
-      // Remove the hidden comment/reply from all matching cached reply queries.
-      queryClient.setQueriesData<unknown>(
-        { queryKey: ["replies"] },
-        (cachedData: unknown) =>
-          removeCommentFromCachedData(cachedData, commentId),
-      );
+        // ------------------------------------------------------
+        // CACHE REMOVAL
+        // ------------------------------------------------------
 
-      // The server has confirmed the hide operation.
-      // Close immediately without waiting for background refetches.
-      onClose();
+        /**
+         * Cache updates must run regardless of whether the original
+         * action sheet is still visible or owns the UI.
+         *
+         * This ensures that a successfully hidden comment is removed
+         * even when its original sheet was dismissed while offline.
+         */
 
-      onHideSuccess?.();
-
-      Alert.alert(
-        "Comment hidden",
-        `This ${contentType} has been hidden successfully.`,
-      );
-
-      // Refresh matching active queries independently.
-      // A failed or stalled refetch cannot keep the mutation pending.
-      void Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: ["comments"],
-        }),
-
-        queryClient.invalidateQueries({
-          queryKey: ["replies"],
-        }),
-      ]).catch((error: unknown) => {
-        console.error(
-          "[CommentActionSheet] Background comment cache refresh failed:",
-          error,
+        queryClient.setQueriesData<unknown>(
+          { queryKey: ["comments"] },
+          (cachedData: unknown) =>
+            removeCommentFromCachedData(cachedData, targetCommentId),
         );
-      });
+
+        queryClient.setQueriesData<unknown>(
+          { queryKey: ["replies"] },
+          (cachedData: unknown) =>
+            removeCommentFromCachedData(cachedData, targetCommentId),
+        );
+
+        // ------------------------------------------------------
+        // OWNERSHIP CHECK
+        // ------------------------------------------------------
+
+        /**
+         * Only the action sheet that initiated this mutation
+         * is allowed to perform completion-time UI effects.
+         *
+         * If the original sheet was dismissed, or another comment's
+         * sheet is now visible, stop here.
+         *
+         * Cache removal and invalidation above are intentionally
+         * unaffected by this ownership check.
+         */
+
+        const stillOwnsSheet = ownsCurrentSheet(
+          variables.generation,
+          targetCommentId,
+        );
+
+        if (stillOwnsSheet) {
+          // Close only the sheet that initiated this mutation.
+          closeCurrentSheet();
+
+          onHideSuccess?.();
+
+          Alert.alert(
+            "Comment hidden",
+            `This ${contentType} has been hidden successfully.`,
+          );
+        }
+
+        // ------------------------------------------------------
+        // BACKGROUND CACHE INVALIDATION
+        // ------------------------------------------------------
+
+        /**
+         * Always invalidate matching queries, even if the original
+         * action sheet no longer owns the UI.
+         *
+         * A failed or stalled refetch cannot keep the mutation
+         * pending because this promise is not awaited.
+         */
+
+        void Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: ["comments"],
+          }),
+
+          queryClient.invalidateQueries({
+            queryKey: ["replies"],
+          }),
+        ]).catch((error: unknown) => {
+          console.error(
+            "[CommentActionSheet] Background comment cache refresh failed:",
+            error,
+          );
+        });
+      },
+
+      onError: (error: unknown, variables) => {
+        console.error("[CommentActionSheet] Failed to hide comment:", error);
+
+        /**
+         * Do not display an old mutation's error alert over a
+         * newer action sheet.
+         */
+        const stillOwnsSheet = ownsCurrentSheet(
+          variables.generation,
+          variables.commentId,
+        );
+
+        if (!stillOwnsSheet) {
+          return;
+        }
+
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Something went wrong while hiding this comment.";
+
+        Alert.alert("Unable to hide comment", message);
+      },
     },
-
-    onError: (error: unknown) => {
-      console.error("[CommentActionSheet] Failed to hide comment:", error);
-
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Something went wrong while hiding this comment.";
-
-      Alert.alert("Unable to hide comment", message);
-    },
-  });
+  );
 
   // ==========================================================
   // PROCESSING STATE
   // ==========================================================
 
-  // Keep action buttons locked while any hide mutation is pending so a
-  // paused offline mutation cannot be submitted more than once.
+  // Keep action buttons locked while any hide mutation is pending
+  // so a paused offline mutation cannot be submitted more than once.
   const isProcessing = isBlocking || hideCommentMutation.isPending;
 
-  // A paused mutation has not started its network request yet. Permit the
-  // user to dismiss the sheet in that state, but keep dismissal locked while
-  // an actual hide request is running.
+  // A paused mutation has not started its network request yet.
+  // Permit the user to dismiss the sheet in that state, but keep
+  // dismissal locked while an actual hide request is running.
   const isDismissalBlocked =
     isBlocking ||
     (hideCommentMutation.isPending && !hideCommentMutation.isPaused);
@@ -284,8 +451,8 @@ const CommentActionSheet = ({
       return;
     }
 
-    onClose();
-  }, [isDismissalBlocked, onClose]);
+    closeCurrentSheet();
+  }, [isDismissalBlocked, closeCurrentSheet]);
 
   // ==========================================================
   // COPY COMMENT OR REPLY
@@ -299,7 +466,7 @@ const CommentActionSheet = ({
     try {
       await Clipboard.setStringAsync(commentText);
 
-      onClose();
+      closeCurrentSheet();
 
       onCopySuccess?.();
 
@@ -315,7 +482,13 @@ const CommentActionSheet = ({
         "Something went wrong while copying this content. Please try again.",
       );
     }
-  }, [commentText, contentType, isProcessing, onClose, onCopySuccess]);
+  }, [
+    commentText,
+    contentType,
+    isProcessing,
+    closeCurrentSheet,
+    onCopySuccess,
+  ]);
 
   // ==========================================================
   // REPORT COMMENT OR REPLY
@@ -328,7 +501,7 @@ const CommentActionSheet = ({
 
     try {
       // Close the action sheet before navigating.
-      onClose();
+      closeCurrentSheet();
 
       router.push({
         pathname: "/ugc/report-comment",
@@ -346,7 +519,14 @@ const CommentActionSheet = ({
         "Could not open the report screen. Please try again.",
       );
     }
-  }, [commentId, commentAuthorId, contentType, isProcessing, onClose, router]);
+  }, [
+    commentId,
+    commentAuthorId,
+    contentType,
+    isProcessing,
+    closeCurrentSheet,
+    router,
+  ]);
 
   // ==========================================================
   // HIDE COMMENT OR REPLY
@@ -357,8 +537,23 @@ const CommentActionSheet = ({
       return;
     }
 
-    hideCommentMutation.mutate();
-  }, [hideCommentMutation, isProcessing]);
+    /**
+     * Capture the ownership generation and comment ID at the exact
+     * moment the mutation is submitted.
+     *
+     * These values survive offline pauses and later prop changes.
+     */
+    const ownership = sheetOwnershipRef.current;
+
+    if (!ownership.visible || ownership.commentId !== commentId) {
+      return;
+    }
+
+    hideCommentMutation.mutate({
+      commentId,
+      generation: ownership.generation,
+    });
+  }, [hideCommentMutation, isProcessing, commentId]);
 
   // ==========================================================
   // EXECUTE BLOCK USER OPERATION
@@ -374,7 +569,7 @@ const CommentActionSheet = ({
     try {
       await onBlockUser(commentAuthorId);
 
-      onClose();
+      closeCurrentSheet();
 
       onBlockSuccess?.();
 
@@ -400,7 +595,7 @@ const CommentActionSheet = ({
     isProcessing,
     onBlockUser,
     onBlockSuccess,
-    onClose,
+    closeCurrentSheet,
   ]);
 
   // ==========================================================
