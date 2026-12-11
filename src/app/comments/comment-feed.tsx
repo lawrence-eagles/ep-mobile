@@ -31,6 +31,13 @@ interface BlockUserResponse {
   error?: string;
 }
 
+interface HideCommentResponse {
+  message?: string;
+  commentId?: string;
+  hidden?: boolean;
+  error?: string;
+}
+
 // ================= MAIN COMPONENT =================
 
 export default function CommentScreen() {
@@ -183,6 +190,52 @@ export default function CommentScreen() {
       await Promise.all(invalidationPromises);
     },
     [API_BASE_URL, postId, queryClient],
+  );
+
+  // ================= HIDE COMMENT =================
+  const handleHideComment = useCallback(
+    async (commentId: string): Promise<void> => {
+      if (!commentId) {
+        throw new Error("Invalid comment ID.");
+      }
+
+      const cookies = await authClient.getCookie();
+
+      if (!cookies) {
+        throw new Error("Your session has expired. Please sign in again.");
+      }
+
+      const baseUrl = API_BASE_URL.replace(/\/+$/, "");
+
+      const response = await fetch(
+        `${baseUrl}/api/v1/comments/${encodeURIComponent(commentId)}/hide`,
+        {
+          method: "POST",
+          headers: {
+            Cookie: cookies,
+            Accept: "application/json",
+          },
+          credentials: "omit",
+        },
+      );
+
+      let responseData: HideCommentResponse | null = null;
+
+      try {
+        responseData = (await response.json()) as HideCommentResponse;
+      } catch {
+        responseData = null;
+      }
+
+      if (!response.ok || responseData?.hidden === false) {
+        throw new Error(
+          responseData?.message ||
+            responseData?.error ||
+            `Failed to hide comment. Server returned ${response.status}.`,
+        );
+      }
+    },
+    [API_BASE_URL],
   );
 
   // ================= NAVIGATION ACTIONS =================
@@ -454,6 +507,7 @@ export default function CommentScreen() {
           contentType={selectedAction.type}
           onClose={handleCloseActionSheet}
           onBlockUser={handleBlockUser}
+          onHideComment={handleHideComment}
         />
       ) : null}
     </SafeAreaView>

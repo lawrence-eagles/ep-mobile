@@ -1,7 +1,9 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { BlurView } from "expo-blur";
 import * as Clipboard from "expo-clipboard";
 import { useRouter, type Href } from "expo-router";
-import { Ban, Copy, TriangleAlert } from "lucide-react-native";
+import type { LucideIcon } from "lucide-react-native";
+import { Ban, Copy, EyeOff, TriangleAlert } from "lucide-react-native";
 import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
@@ -23,7 +25,7 @@ export type CommentContentType = "comment" | "reply";
 
 export interface CommentActionSheetProps {
   /**
-   * Controls whether the action sheet is visible.
+   * Controls whether the sheet is visible.
    */
   visible: boolean;
 
@@ -67,6 +69,14 @@ export interface CommentActionSheetProps {
   onBlockUser: (userId: string) => Promise<void>;
 
   /**
+   * Executes the authenticated hide-comment operation.
+   *
+   * The parent should call:
+   * POST /api/v1/comments/:commentId/hide
+   */
+  onHideComment: (commentId: string) => Promise<void>;
+
+  /**
    * Optional callback after successfully copying content.
    */
   onCopySuccess?: () => void;
@@ -75,6 +85,11 @@ export interface CommentActionSheetProps {
    * Optional callback after successfully blocking a user.
    */
   onBlockSuccess?: () => void;
+
+  /**
+   * Optional callback after successfully hiding a comment.
+   */
+  onHideSuccess?: () => void;
 }
 
 // ============================================================
@@ -90,10 +105,14 @@ const CommentActionSheet = ({
   contentType = "comment",
   onClose,
   onBlockUser,
+  onHideComment,
   onCopySuccess,
   onBlockSuccess,
+  onHideSuccess,
 }: CommentActionSheetProps) => {
   const router = useRouter();
+
+  const queryClient = useQueryClient();
 
   const { width, height } = useWindowDimensions();
 
@@ -110,6 +129,75 @@ const CommentActionSheet = ({
   const iconSize = Math.min(Math.max(width * 0.09, 32), 42);
 
   // ==========================================================
+  // HIDE COMMENT MUTATION
+  // ==========================================================
+
+  const hideCommentMutation = useMutation({
+    mutationFn: async () => {
+      await onHideComment(commentId);
+    },
+
+    onSuccess: async () => {
+      try {
+        // Invalidate all cached comment queries.
+        // This includes comment feeds and their pages.
+
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: ["comments"],
+          }),
+
+          queryClient.invalidateQueries({
+            queryKey: ["replies"],
+          }),
+        ]);
+
+        onClose();
+
+        onHideSuccess?.();
+
+        Alert.alert(
+          "Comment hidden",
+          `This ${contentType} has been hidden successfully.`,
+        );
+      } catch (error) {
+        console.error(
+          "[CommentActionSheet] Failed to invalidate comment caches:",
+          error,
+        );
+
+        // The hide operation has already succeeded on the server.
+        // Do not report it as a failed hide operation.
+        onClose();
+
+        onHideSuccess?.();
+
+        Alert.alert(
+          "Comment hidden",
+          `This ${contentType} has been hidden successfully.`,
+        );
+      }
+    },
+
+    onError: (error) => {
+      console.error("[CommentActionSheet] Failed to hide comment:", error);
+
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Something went wrong while hiding this comment.";
+
+      Alert.alert("Unable to hide comment", message);
+    },
+  });
+
+  // ==========================================================
+  // PROCESSING STATE
+  // ==========================================================
+
+  const isProcessing = isBlocking || hideCommentMutation.isPending;
+
+  // ==========================================================
   // RESET LOADING STATE WHEN THE SHEET CLOSES
   // ==========================================================
 
@@ -124,19 +212,19 @@ const CommentActionSheet = ({
   // ==========================================================
 
   const handleClose = useCallback(() => {
-    if (isBlocking) {
+    if (isProcessing) {
       return;
     }
 
     onClose();
-  }, [isBlocking, onClose]);
+  }, [isProcessing, onClose]);
 
   // ==========================================================
   // COPY COMMENT OR REPLY
   // ==========================================================
 
   const handleCopy = useCallback(async () => {
-    if (isBlocking) {
+    if (isProcessing) {
       return;
     }
 
@@ -159,14 +247,14 @@ const CommentActionSheet = ({
         "Something went wrong while copying this content. Please try again.",
       );
     }
-  }, [commentText, contentType, isBlocking, onClose, onCopySuccess]);
+  }, [commentText, contentType, isProcessing, onClose, onCopySuccess]);
 
   // ==========================================================
   // REPORT COMMENT OR REPLY
   // ==========================================================
 
   const handleReport = useCallback(() => {
-    if (isBlocking) {
+    if (isProcessing) {
       return;
     }
 
@@ -190,14 +278,26 @@ const CommentActionSheet = ({
         "Could not open the report screen. Please try again.",
       );
     }
-  }, [commentId, commentAuthorId, contentType, isBlocking, onClose, router]);
+  }, [commentId, commentAuthorId, contentType, isProcessing, onClose, router]);
+
+  // ==========================================================
+  // HIDE COMMENT OR REPLY
+  // ==========================================================
+
+  const handleHide = useCallback(() => {
+    if (isProcessing) {
+      return;
+    }
+
+    hideCommentMutation.mutate();
+  }, [hideCommentMutation, isProcessing]);
 
   // ==========================================================
   // EXECUTE BLOCK USER OPERATION
   // ==========================================================
 
   const executeBlock = useCallback(async () => {
-    if (isBlocking) {
+    if (isProcessing) {
       return;
     }
 
@@ -229,7 +329,7 @@ const CommentActionSheet = ({
   }, [
     commentAuthorId,
     commentAuthorName,
-    isBlocking,
+    isProcessing,
     onBlockUser,
     onBlockSuccess,
     onClose,
@@ -240,7 +340,7 @@ const CommentActionSheet = ({
   // ==========================================================
 
   const handleBlock = useCallback(() => {
-    if (isBlocking) {
+    if (isProcessing) {
       return;
     }
 
@@ -266,7 +366,7 @@ const CommentActionSheet = ({
         cancelable: true,
       },
     );
-  }, [commentAuthorName, executeBlock, isBlocking]);
+  }, [commentAuthorName, executeBlock, isProcessing]);
 
   // ==========================================================
   // ACTION BUTTON
@@ -274,23 +374,24 @@ const CommentActionSheet = ({
 
   const renderActionButton = (
     label: string,
-    Icon: typeof Copy,
+    Icon: LucideIcon,
     onPress: () => void,
     accessibilityLabel: string,
   ) => {
     return (
       <Pressable
         onPress={onPress}
-        disabled={isBlocking}
+        disabled={isProcessing}
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
         accessibilityState={{
-          disabled: isBlocking,
+          disabled: isProcessing,
+          busy: isProcessing,
         }}
         style={({ pressed }) => [
           styles.actionButton,
           {
-            opacity: isBlocking ? 0.55 : pressed ? 0.75 : 1,
+            opacity: isProcessing ? 0.55 : pressed ? 0.75 : 1,
             borderRadius: 36,
           },
         ]}
@@ -341,7 +442,7 @@ const CommentActionSheet = ({
         <Pressable
           style={styles.backdrop}
           onPress={handleClose}
-          disabled={isBlocking}
+          disabled={isProcessing}
           accessibilityRole="button"
           accessibilityLabel="Close comment actions"
         />
@@ -409,19 +510,28 @@ const CommentActionSheet = ({
                 handleBlock,
                 `Block ${commentAuthorName || "comment author"}`,
               )}
+
+              {/* HIDE COMMENT OR REPLY */}
+
+              {renderActionButton(
+                "Hide",
+                EyeOff,
+                handleHide,
+                `Hide ${contentType}`,
+              )}
             </View>
 
             {/* CANCEL BUTTON */}
 
             <Pressable
               onPress={handleClose}
-              disabled={isBlocking}
+              disabled={isProcessing}
               accessibilityRole="button"
               accessibilityLabel="Cancel and close action sheet"
               style={({ pressed }) => [
                 styles.cancelButton,
                 {
-                  opacity: isBlocking ? 0.55 : pressed ? 0.75 : 1,
+                  opacity: isProcessing ? 0.55 : pressed ? 0.75 : 1,
                 },
               ]}
             >
