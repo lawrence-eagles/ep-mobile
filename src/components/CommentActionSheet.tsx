@@ -254,7 +254,16 @@ const CommentActionSheet = ({
   // PROCESSING STATE
   // ==========================================================
 
+  // Keep action buttons locked while any hide mutation is pending so a
+  // paused offline mutation cannot be submitted more than once.
   const isProcessing = isBlocking || hideCommentMutation.isPending;
+
+  // A paused mutation has not started its network request yet. Permit the
+  // user to dismiss the sheet in that state, but keep dismissal locked while
+  // an actual hide request is running.
+  const isDismissalBlocked =
+    isBlocking ||
+    (hideCommentMutation.isPending && !hideCommentMutation.isPaused);
 
   // ==========================================================
   // RESET LOADING STATE WHEN THE SHEET CLOSES
@@ -271,12 +280,12 @@ const CommentActionSheet = ({
   // ==========================================================
 
   const handleClose = useCallback(() => {
-    if (isProcessing) {
+    if (isDismissalBlocked) {
       return;
     }
 
     onClose();
-  }, [isProcessing, onClose]);
+  }, [isDismissalBlocked, onClose]);
 
   // ==========================================================
   // COPY COMMENT OR REPLY
@@ -501,7 +510,7 @@ const CommentActionSheet = ({
         <Pressable
           style={styles.backdrop}
           onPress={handleClose}
-          disabled={isProcessing}
+          disabled={isDismissalBlocked}
           accessibilityRole="button"
           accessibilityLabel="Close comment actions"
         />
@@ -584,13 +593,13 @@ const CommentActionSheet = ({
 
             <Pressable
               onPress={handleClose}
-              disabled={isProcessing}
+              disabled={isDismissalBlocked}
               accessibilityRole="button"
               accessibilityLabel="Cancel and close action sheet"
               style={({ pressed }) => [
                 styles.cancelButton,
                 {
-                  opacity: isProcessing ? 0.55 : pressed ? 0.75 : 1,
+                  opacity: isDismissalBlocked ? 0.55 : pressed ? 0.75 : 1,
                 },
               ]}
             >
