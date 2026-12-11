@@ -11,11 +11,16 @@ import {
 
 type CommentsInfiniteData = InfiniteData<commentFeedResponse>;
 
-interface MutationContext {
-  prev?: CommentsInfiniteData;
+interface PreviousLikeState {
+  isLiked: boolean;
+  likesCount: number;
 }
 
-// ================= HELPER =================
+interface MutationContext {
+  previousLikeState?: PreviousLikeState;
+}
+
+// ================= HELPERS =================
 
 const updateCommentLikeState = (
   data: CommentsInfiniteData,
@@ -26,32 +31,108 @@ const updateCommentLikeState = (
     ...data,
     pages: data.pages.map((page) => ({
       ...page,
-      comments: page.comments.map((c) => {
+      comments: page.comments.map((comment) => {
         // Top-level comment
-        if (c.id === commentId) {
+        if (comment.id === commentId) {
           return {
-            ...c,
+            ...comment,
             isLiked,
             likesCount: isLiked
-              ? c.likesCount + 1
-              : Math.max(0, c.likesCount - 1),
+              ? comment.likesCount + 1
+              : Math.max(0, comment.likesCount - 1),
           };
         }
 
         // Replies
         return {
-          ...c,
+          ...comment,
           replies:
-            c.replies?.map((r) =>
-              r.id === commentId
+            comment.replies?.map((reply) =>
+              reply.id === commentId
                 ? {
-                    ...r,
+                    ...reply,
                     isLiked,
                     likesCount: isLiked
-                      ? r.likesCount + 1
-                      : Math.max(0, r.likesCount - 1),
+                      ? reply.likesCount + 1
+                      : Math.max(0, reply.likesCount - 1),
                   }
-                : r,
+                : reply,
+            ) ?? [],
+        };
+      }),
+    })),
+  };
+};
+
+/**
+ * Gets the current like state for the target comment.
+ * Returns undefined if the comment is not currently in the cache.
+ */
+const getCommentLikeState = (
+  data: CommentsInfiniteData,
+  commentId: string,
+): PreviousLikeState | undefined => {
+  for (const page of data.pages) {
+    for (const comment of page.comments) {
+      if (comment.id === commentId) {
+        return {
+          isLiked: comment.isLiked,
+          likesCount: comment.likesCount,
+        };
+      }
+
+      const reply = comment.replies?.find((item) => item.id === commentId);
+
+      if (reply) {
+        return {
+          isLiked: reply.isLiked,
+          likesCount: reply.likesCount,
+        };
+      }
+    }
+  }
+
+  return undefined;
+};
+
+/**
+ * Rolls back only the target comment's like fields.
+ *
+ * It deliberately works against the current cache rather than restoring
+ * an earlier feed snapshot. If a concurrent hide has removed the comment,
+ * this helper leaves it removed.
+ */
+const restoreCommentLikeState = (
+  data: CommentsInfiniteData,
+  commentId: string,
+  previousLikeState: PreviousLikeState,
+): CommentsInfiniteData => {
+  return {
+    ...data,
+    pages: data.pages.map((page) => ({
+      ...page,
+      comments: page.comments.map((comment) => {
+        // Top-level comment
+        if (comment.id === commentId) {
+          return {
+            ...comment,
+            isLiked: previousLikeState.isLiked,
+            likesCount: previousLikeState.likesCount,
+          };
+        }
+
+        // Replies
+        return {
+          ...comment,
+          replies:
+            comment.replies?.map((reply) =>
+              reply.id === commentId
+                ? {
+                    ...reply,
+                    isLiked: previousLikeState.isLiked,
+                    likesCount: previousLikeState.likesCount,
+                  }
+                : reply,
             ) ?? [],
         };
       }),
@@ -73,6 +154,7 @@ export const useCommentsMutations = (postId: string) => {
   const likeMutation = useMutation<void, Error, string, MutationContext>({
     mutationFn: async (commentId) => {
       const cookies = await authClient.getCookie();
+
       const res = await fetch(`${API_BASE_URL}/api/v1/comment-likes`, {
         method: "POST",
         headers: {
@@ -86,28 +168,46 @@ export const useCommentsMutations = (postId: string) => {
       if (!res.ok) {
         throw new Error("Failed to like comment");
       }
-
-      return res.json().catch(() => undefined);
     },
 
     onMutate: async (commentId) => {
       await queryClient.cancelQueries({ queryKey });
 
-      const prev = queryClient.getQueryData<CommentsInfiniteData>(queryKey);
+      const currentData =
+        queryClient.getQueryData<CommentsInfiniteData>(queryKey);
 
-      if (prev) {
+      const previousLikeState = currentData
+        ? getCommentLikeState(currentData, commentId)
+        : undefined;
+
+      if (currentData) {
         queryClient.setQueryData<CommentsInfiniteData>(queryKey, (old) =>
           old ? updateCommentLikeState(old, commentId, true) : old,
         );
       }
 
-      return { prev };
+      return { previousLikeState };
     },
 
-    onError: (_err, _commentId, ctx) => {
-      if (ctx?.prev) {
-        queryClient.setQueryData(queryKey, ctx.prev);
+    onError: (_error, commentId, context) => {
+      if (!context?.previousLikeState) {
+        return;
       }
+
+      queryClient.setQueryData<CommentsInfiniteData>(
+        queryKey,
+        (currentData) => {
+          if (!currentData) {
+            return currentData;
+          }
+
+          return restoreCommentLikeState(
+            currentData,
+            commentId,
+            context.previousLikeState!,
+          );
+        },
+      );
     },
 
     onSettled: () => {
@@ -120,8 +220,9 @@ export const useCommentsMutations = (postId: string) => {
   const unlikeMutation = useMutation<void, Error, string, MutationContext>({
     mutationFn: async (commentId) => {
       const cookies = await authClient.getCookie();
+
       const res = await fetch(
-        `${API_BASE_URL}/api/v1/comment-likes/${commentId}`,
+        `${API_BASE_URL}/api/v1/comment-likes/${encodeURIComponent(commentId)}`,
         {
           method: "DELETE",
           headers: {
@@ -134,28 +235,46 @@ export const useCommentsMutations = (postId: string) => {
       if (!res.ok) {
         throw new Error("Failed to unlike comment");
       }
-
-      return res.json().catch(() => undefined);
     },
 
     onMutate: async (commentId) => {
       await queryClient.cancelQueries({ queryKey });
 
-      const prev = queryClient.getQueryData<CommentsInfiniteData>(queryKey);
+      const currentData =
+        queryClient.getQueryData<CommentsInfiniteData>(queryKey);
 
-      if (prev) {
+      const previousLikeState = currentData
+        ? getCommentLikeState(currentData, commentId)
+        : undefined;
+
+      if (currentData) {
         queryClient.setQueryData<CommentsInfiniteData>(queryKey, (old) =>
           old ? updateCommentLikeState(old, commentId, false) : old,
         );
       }
 
-      return { prev };
+      return { previousLikeState };
     },
 
-    onError: (_err, _commentId, ctx) => {
-      if (ctx?.prev) {
-        queryClient.setQueryData(queryKey, ctx.prev);
+    onError: (_error, commentId, context) => {
+      if (!context?.previousLikeState) {
+        return;
       }
+
+      queryClient.setQueryData<CommentsInfiniteData>(
+        queryKey,
+        (currentData) => {
+          if (!currentData) {
+            return currentData;
+          }
+
+          return restoreCommentLikeState(
+            currentData,
+            commentId,
+            context.previousLikeState!,
+          );
+        },
+      );
     },
 
     onSettled: () => {

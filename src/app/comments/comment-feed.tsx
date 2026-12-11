@@ -193,6 +193,9 @@ export default function CommentScreen() {
   );
 
   // ================= HIDE COMMENT =================
+
+  const HIDE_COMMENT_TIMEOUT_MS = 15_000;
+
   const handleHideComment = useCallback(
     async (commentId: string): Promise<void> => {
       if (!commentId) {
@@ -206,33 +209,61 @@ export default function CommentScreen() {
       }
 
       const baseUrl = API_BASE_URL.replace(/\/+$/, "");
+      const controller = new AbortController();
 
-      const response = await fetch(
-        `${baseUrl}/api/v1/comments/${encodeURIComponent(commentId)}/hide`,
-        {
-          method: "POST",
-          headers: {
-            Cookie: cookies,
-            Accept: "application/json",
-          },
-          credentials: "omit",
-        },
-      );
+      let timedOut = false;
 
-      let responseData: HideCommentResponse | null = null;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, HIDE_COMMENT_TIMEOUT_MS);
 
       try {
-        responseData = (await response.json()) as HideCommentResponse;
-      } catch {
-        responseData = null;
-      }
-
-      if (!response.ok || responseData?.hidden === false) {
-        throw new Error(
-          responseData?.message ||
-            responseData?.error ||
-            `Failed to hide comment. Server returned ${response.status}.`,
+        const response = await fetch(
+          `${baseUrl}/api/v1/comments/${encodeURIComponent(commentId)}/hide`,
+          {
+            method: "POST",
+            headers: {
+              Cookie: cookies,
+              Accept: "application/json",
+            },
+            credentials: "omit",
+            signal: controller.signal,
+          },
         );
+
+        let responseData: HideCommentResponse | null = null;
+
+        try {
+          responseData = (await response.json()) as HideCommentResponse;
+        } catch (error) {
+          // Do not turn a timeout while reading the response body
+          // into a successful request with an empty response.
+          if (timedOut) {
+            throw error;
+          }
+
+          // A non-JSON response can still be handled using the HTTP status.
+          responseData = null;
+        }
+
+        if (!response.ok || responseData?.hidden === false) {
+          throw new Error(
+            responseData?.message ||
+              responseData?.error ||
+              `Failed to hide comment. Server returned ${response.status}.`,
+          );
+        }
+      } catch (error) {
+        if (timedOut) {
+          throw new Error(
+            "The hide request timed out. The server may still have processed it. Please check whether the comment is hidden before trying again.",
+          );
+        }
+
+        throw error;
+      } finally {
+        clearTimeout(timeoutId);
       }
     },
     [API_BASE_URL],

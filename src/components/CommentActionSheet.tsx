@@ -199,6 +199,14 @@ const CommentActionSheet = ({
 
   const [isBlocking, setIsBlocking] = useState(false);
 
+  const [isCopying, setIsCopying] = useState(false);
+
+  /**
+   * Prevents multiple clipboard operations from starting before
+   * React has rendered the updated isCopying state.
+   */
+  const copyInFlightRef = useRef(false);
+
   // ==========================================================
   // SHEET OWNERSHIP
   // ==========================================================
@@ -246,8 +254,8 @@ const CommentActionSheet = ({
   }
 
   /**
-   * Checks whether a mutation still belongs to the currently
-   * visible action-sheet session.
+   * Checks whether an asynchronous operation still belongs to the
+   * currently visible action-sheet session.
    */
   const ownsCurrentSheet = useCallback(
     (generation: number, targetCommentId: string): boolean => {
@@ -266,7 +274,8 @@ const CommentActionSheet = ({
    * Dismisses the current sheet and immediately invalidates its ownership.
    *
    * Updating the ref synchronously is important. It prevents a paused
-   * mutation from being considered the owner after dismissal.
+   * mutation or asynchronous operation from being considered the owner
+   * after dismissal.
    */
   const closeCurrentSheet = useCallback(() => {
     const ownership = sheetOwnershipRef.current;
@@ -421,15 +430,26 @@ const CommentActionSheet = ({
   // PROCESSING STATE
   // ==========================================================
 
-  // Keep action buttons locked while any hide mutation is pending
-  // so a paused offline mutation cannot be submitted more than once.
-  const isProcessing = isBlocking || hideCommentMutation.isPending;
+  /**
+   * Keep action buttons locked while any operation is in progress.
+   *
+   * Including isCopying prevents Hide, Block, or Report from starting
+   * while the clipboard operation is still pending.
+   */
+  const isProcessing = isBlocking || isCopying || hideCommentMutation.isPending;
 
-  // A paused mutation has not started its network request yet.
-  // Permit the user to dismiss the sheet in that state, but keep
-  // dismissal locked while an actual hide request is running.
+  /**
+   * A paused mutation has not started its network request yet.
+   *
+   * Permit dismissal while a hide mutation is paused, but keep
+   * dismissal locked while an actual hide request is running.
+   *
+   * Copy is included because its asynchronous completion must not
+   * overlap with another action initiated from this sheet.
+   */
   const isDismissalBlocked =
     isBlocking ||
+    isCopying ||
     (hideCommentMutation.isPending && !hideCommentMutation.isPaused);
 
   // ==========================================================
@@ -459,12 +479,41 @@ const CommentActionSheet = ({
   // ==========================================================
 
   const handleCopy = useCallback(async () => {
-    if (isProcessing) {
+    if (isProcessing || copyInFlightRef.current) {
       return;
     }
 
+    /**
+     * Capture the ownership of the sheet at the moment Copy starts.
+     *
+     * If the parent changes the selected comment while the clipboard
+     * operation is pending, this operation must not close the new sheet.
+     */
+    const ownership = sheetOwnershipRef.current;
+
+    if (!ownership.visible || ownership.commentId !== commentId) {
+      return;
+    }
+
+    const copyGeneration = ownership.generation;
+    const targetCommentId = ownership.commentId;
+
+    // Lock synchronously before awaiting the clipboard operation.
+    copyInFlightRef.current = true;
+    setIsCopying(true);
+
     try {
       await Clipboard.setStringAsync(commentText);
+
+      /**
+       * Only perform completion-time UI effects if the original
+       * sheet still owns the UI.
+       */
+      const stillOwnsSheet = ownsCurrentSheet(copyGeneration, targetCommentId);
+
+      if (!stillOwnsSheet) {
+        return;
+      }
 
       closeCurrentSheet();
 
@@ -477,15 +526,29 @@ const CommentActionSheet = ({
     } catch (error) {
       console.error("[CommentActionSheet] Failed to copy content:", error);
 
+      /**
+       * Avoid displaying an old Copy error over a newer sheet.
+       */
+      const stillOwnsSheet = ownsCurrentSheet(copyGeneration, targetCommentId);
+
+      if (!stillOwnsSheet) {
+        return;
+      }
+
       Alert.alert(
         "Unable to copy",
         "Something went wrong while copying this content. Please try again.",
       );
+    } finally {
+      copyInFlightRef.current = false;
+      setIsCopying(false);
     }
   }, [
+    commentId,
     commentText,
     contentType,
     isProcessing,
+    ownsCurrentSheet,
     closeCurrentSheet,
     onCopySuccess,
   ]);
