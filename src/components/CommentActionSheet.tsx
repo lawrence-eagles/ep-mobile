@@ -92,6 +92,62 @@ export interface CommentActionSheetProps {
   onHideSuccess?: () => void;
 }
 
+/**
+ * Removes a comment/reply from cached React Query data without requiring
+ * the query to be enabled or refetched.
+ *
+ * Handles arrays, paginated query data, and nested comment/reply collections
+ * while preserving unrelated data and pagination metadata.
+ */
+function removeCommentFromCachedData(
+  data: unknown,
+  commentId: string,
+): unknown {
+  if (Array.isArray(data)) {
+    return data
+      .filter(
+        (item) =>
+          !(
+            item !== null &&
+            typeof item === "object" &&
+            !Array.isArray(item) &&
+            "id" in item &&
+            item.id === commentId
+          ),
+      )
+      .map((item) => removeCommentFromCachedData(item, commentId));
+  }
+
+  if (data === null || typeof data !== "object") {
+    return data;
+  }
+
+  const record = data as Record<string, unknown>;
+
+  if (record.id === commentId) {
+    return undefined;
+  }
+
+  let hasChanges = false;
+  const updatedRecord: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(record)) {
+    const updatedValue = removeCommentFromCachedData(value, commentId);
+
+    if (updatedValue !== value) {
+      hasChanges = true;
+    }
+
+    if (updatedValue !== undefined) {
+      updatedRecord[key] = updatedValue;
+    } else {
+      hasChanges = true;
+    }
+  }
+
+  return hasChanges ? updatedRecord : data;
+}
+
 // ============================================================
 // COMPONENT
 // ============================================================
@@ -133,53 +189,56 @@ const CommentActionSheet = ({
   // ==========================================================
 
   const hideCommentMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<void> => {
       await onHideComment(commentId);
     },
 
-    onSuccess: async () => {
-      try {
-        // Invalidate all cached comment queries.
-        // This includes comment feeds and their pages.
+    onSuccess: () => {
+      // Remove the hidden comment/reply from all matching cached comment queries.
+      // This also updates inactive and disabled queries.
+      queryClient.setQueriesData<unknown>(
+        { queryKey: ["comments"] },
+        (cachedData: unknown) =>
+          removeCommentFromCachedData(cachedData, commentId),
+      );
 
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: ["comments"],
-          }),
+      // Remove the hidden comment/reply from all matching cached reply queries.
+      queryClient.setQueriesData<unknown>(
+        { queryKey: ["replies"] },
+        (cachedData: unknown) =>
+          removeCommentFromCachedData(cachedData, commentId),
+      );
 
-          queryClient.invalidateQueries({
-            queryKey: ["replies"],
-          }),
-        ]);
+      // The server has confirmed the hide operation.
+      // Close immediately without waiting for background refetches.
+      onClose();
 
-        onClose();
+      onHideSuccess?.();
 
-        onHideSuccess?.();
+      Alert.alert(
+        "Comment hidden",
+        `This ${contentType} has been hidden successfully.`,
+      );
 
-        Alert.alert(
-          "Comment hidden",
-          `This ${contentType} has been hidden successfully.`,
-        );
-      } catch (error) {
+      // Refresh matching active queries independently.
+      // A failed or stalled refetch cannot keep the mutation pending.
+      void Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ["comments"],
+        }),
+
+        queryClient.invalidateQueries({
+          queryKey: ["replies"],
+        }),
+      ]).catch((error: unknown) => {
         console.error(
-          "[CommentActionSheet] Failed to invalidate comment caches:",
+          "[CommentActionSheet] Background comment cache refresh failed:",
           error,
         );
-
-        // The hide operation has already succeeded on the server.
-        // Do not report it as a failed hide operation.
-        onClose();
-
-        onHideSuccess?.();
-
-        Alert.alert(
-          "Comment hidden",
-          `This ${contentType} has been hidden successfully.`,
-        );
-      }
+      });
     },
 
-    onError: (error) => {
+    onError: (error: unknown) => {
       console.error("[CommentActionSheet] Failed to hide comment:", error);
 
       const message =
