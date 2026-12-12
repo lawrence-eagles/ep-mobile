@@ -15,6 +15,7 @@ import { Redirect, router } from "expo-router";
 import {
   Bookmark,
   Camera,
+  EyeOff,
   FileText,
   LogOut,
   Share2,
@@ -274,6 +275,23 @@ const Profile = () => {
                 onPress={() => {
                   router.push({
                     pathname: "/ugc/blocked-users",
+                    params: {
+                      userId: user.id,
+                    },
+                  });
+                }}
+              />
+
+              <View style={styles.separator} />
+
+              {/* Hidden Comments */}
+
+              <ProfileRow
+                icon={<EyeOff size={34} color="#111827" strokeWidth={1.9} />}
+                label="Hidden Comments"
+                onPress={() => {
+                  router.push({
+                    pathname: "/ugc/hidden-comments",
                     params: {
                       userId: user.id,
                     },
