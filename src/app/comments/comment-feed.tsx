@@ -31,6 +31,17 @@ interface BlockUserResponse {
   error?: string;
 }
 
+interface HideCommentResponse {
+  message?: string;
+  commentId?: string;
+  hidden?: boolean;
+  error?: string;
+}
+
+// ================= CONFIGURATION =================
+
+const HIDE_COMMENT_TIMEOUT_MS = 15_000;
+
 // ================= MAIN COMPONENT =================
 
 export default function CommentScreen() {
@@ -183,6 +194,107 @@ export default function CommentScreen() {
       await Promise.all(invalidationPromises);
     },
     [API_BASE_URL, postId, queryClient],
+  );
+
+  // ================= HIDE COMMENT =================
+
+  const handleHideComment = useCallback(
+    async (commentId: string): Promise<void> => {
+      if (!commentId) {
+        throw new Error("Invalid comment ID.");
+      }
+
+      const cookies = await authClient.getCookie();
+
+      if (!cookies) {
+        throw new Error("Your session has expired. Please sign in again.");
+      }
+
+      const baseUrl = API_BASE_URL.replace(/\/+$/, "");
+      const controller = new AbortController();
+
+      let timedOut = false;
+
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, HIDE_COMMENT_TIMEOUT_MS);
+
+      try {
+        const response = await fetch(
+          `${baseUrl}/api/v1/comments/${encodeURIComponent(commentId)}/hide`,
+          {
+            method: "POST",
+            headers: {
+              Cookie: cookies,
+              Accept: "application/json",
+            },
+            credentials: "omit",
+            signal: controller.signal,
+          },
+        );
+
+        let responseData: HideCommentResponse | null = null;
+
+        try {
+          responseData = (await response.json()) as HideCommentResponse;
+        } catch (error) {
+          // Do not turn a timeout while reading the response body
+          // into a successful request with an empty response.
+          if (timedOut) {
+            throw error;
+          }
+
+          // A non-JSON response can still be handled using the HTTP status.
+          responseData = null;
+        }
+
+        if (!response.ok || responseData?.hidden === false) {
+          throw new Error(
+            responseData?.message ||
+              responseData?.error ||
+              `Failed to hide comment. Server returned ${response.status}.`,
+          );
+        }
+      } catch (error) {
+        if (timedOut) {
+          /**
+           * The server may have applied the hide operation even though
+           * the client did not receive the response before the deadline.
+           *
+           * Reconcile both comment caches in the background. Do not await
+           * these promises: the mutation must reject promptly so the
+           * action sheet can release its pending/dismissal lock.
+           *
+           * A refetch may happen before the server finishes committing
+           * the hide, so the comment can still appear until a later refresh.
+           */
+          void Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: ["comments"],
+            }),
+
+            queryClient.invalidateQueries({
+              queryKey: ["replies"],
+            }),
+          ]).catch((invalidationError: unknown) => {
+            console.error(
+              "[CommentScreen] Failed to reconcile comment caches after hide timeout:",
+              invalidationError,
+            );
+          });
+
+          throw new Error(
+            "The hide request timed out. The server may still have processed it. Please check whether the comment is hidden before trying again.",
+          );
+        }
+
+        throw error;
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    },
+    [API_BASE_URL, queryClient],
   );
 
   // ================= NAVIGATION ACTIONS =================
@@ -454,6 +566,7 @@ export default function CommentScreen() {
           contentType={selectedAction.type}
           onClose={handleCloseActionSheet}
           onBlockUser={handleBlockUser}
+          onHideComment={handleHideComment}
         />
       ) : null}
     </SafeAreaView>
