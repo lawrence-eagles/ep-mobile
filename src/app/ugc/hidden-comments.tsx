@@ -1,17 +1,8 @@
-import { authClient } from "@/lib/auth-client";
-import { getEnv } from "@/lib/env";
-import {
-  useInfiniteQuery,
-  useMutation,
-  useQueryClient,
-  type InfiniteData,
-} from "@tanstack/react-query";
 import { BlurView } from "expo-blur";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   Pressable,
   RefreshControl,
@@ -21,245 +12,10 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-// ─────────────────────────────────────────────
-// CONSTANTS
-// ─────────────────────────────────────────────
+import { useUnhideCommentsInfiniteScroll } from "@/hooks/useUnhideCommentsInfiniteScroll";
+import { useUnhideCommentsMutation } from "@/hooks/useUnhideCommentsMutation";
 
-const HIDDEN_COMMENTS_PAGE_SIZE = 10;
-
-const FETCH_HIDDEN_COMMENTS_TIMEOUT_MS = 15000;
-
-const UNHIDE_COMMENT_TIMEOUT_MS = 15000;
-
-// ─────────────────────────────────────────────
-// TYPES
-// ─────────────────────────────────────────────
-
-interface HiddenComment {
-  commentId: string;
-  content: string;
-  createdAt: string;
-  hiddenAt: string;
-  userId: string | null;
-  username: string | null;
-  userImage: string | null;
-}
-
-interface HiddenCommentsPagination {
-  limit: number;
-  hasNextPage: boolean;
-  nextCursor: string | null;
-}
-
-interface HiddenCommentsResponse {
-  message: string;
-  data: HiddenComment[];
-  pagination: HiddenCommentsPagination;
-}
-
-interface UnhideCommentResponse {
-  message?: string;
-  error?: string;
-  commentId?: string;
-  hidden?: boolean;
-}
-
-interface HiddenCommentsPageParams {
-  cursor: string | null;
-}
-
-// ─────────────────────────────────────────────
-// HELPER FUNCTIONS
-// ─────────────────────────────────────────────
-
-const getApiBaseUrl = (): string => {
-  const API_BASE_URL = getEnv().BACKEND_URL;
-  const baseUrl = API_BASE_URL?.replace(/\/+$/, "");
-
-  if (!baseUrl) {
-    throw new Error("API server configuration is missing.");
-  }
-
-  return baseUrl;
-};
-
-// ─────────────────────────────────────────────
-// FETCH HIDDEN COMMENTS
-// GET /api/v1/comments-visibility/fetch
-// ─────────────────────────────────────────────
-
-const fetchHiddenComments = async ({
-  cursor,
-}: HiddenCommentsPageParams): Promise<HiddenCommentsResponse> => {
-  const cookies = await authClient.getCookie();
-
-  if (!cookies) {
-    throw new Error("Your session has expired. Please sign in again.");
-  }
-
-  const baseUrl = getApiBaseUrl();
-
-  const controller = new AbortController();
-
-  let timedOut = false;
-
-  const timeoutId = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, FETCH_HIDDEN_COMMENTS_TIMEOUT_MS);
-
-  try {
-    const params = new URLSearchParams({
-      limit: String(HIDDEN_COMMENTS_PAGE_SIZE),
-    });
-
-    if (cursor !== null) {
-      params.set("cursor", cursor);
-    }
-
-    const response = await fetch(
-      `${baseUrl}/api/v1/comments-visibility/fetch?${params.toString()}`,
-      {
-        method: "GET",
-        headers: {
-          Cookie: cookies,
-          Accept: "application/json",
-        },
-        credentials: "omit",
-        signal: controller.signal,
-      },
-    );
-
-    let responseData: HiddenCommentsResponse | null = null;
-
-    try {
-      responseData = (await response.json()) as HiddenCommentsResponse;
-    } catch (error) {
-      if (timedOut) {
-        throw error;
-      }
-
-      throw new Error("The server returned an invalid response.");
-    }
-
-    if (!response.ok) {
-      throw new Error(
-        (responseData as unknown as { error?: string })?.error ||
-          `Unable to fetch hidden comments. Server returned ${response.status}.`,
-      );
-    }
-
-    if (
-      !responseData ||
-      !Array.isArray(responseData.data) ||
-      !responseData.pagination
-    ) {
-      throw new Error("Invalid hidden comments response.");
-    }
-
-    return responseData;
-  } catch (error) {
-    if (timedOut) {
-      throw new Error(
-        "The request timed out. Please check your internet connection and try again.",
-      );
-    }
-
-    if (error instanceof Error) {
-      throw error;
-    }
-
-    throw new Error("Something went wrong while fetching hidden comments.");
-  } finally {
-    clearTimeout(timeoutId);
-  }
-};
-
-// ─────────────────────────────────────────────
-// UNHIDE COMMENT
-// DELETE /api/v1/comments-visibility/:commentId/hide
-// ─────────────────────────────────────────────
-
-const unhideComment = async (
-  commentId: string,
-): Promise<UnhideCommentResponse> => {
-  if (!commentId) {
-    throw new Error("Invalid comment ID.");
-  }
-
-  const cookies = await authClient.getCookie();
-
-  if (!cookies) {
-    throw new Error("Your session has expired. Please sign in again.");
-  }
-
-  const baseUrl = getApiBaseUrl();
-
-  const controller = new AbortController();
-
-  let timedOut = false;
-
-  const timeoutId = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, UNHIDE_COMMENT_TIMEOUT_MS);
-
-  try {
-    const response = await fetch(
-      `${baseUrl}/api/v1/comments-visibility/${encodeURIComponent(commentId)}/hide`,
-      {
-        method: "DELETE",
-        headers: {
-          Cookie: cookies,
-          Accept: "application/json",
-        },
-        credentials: "omit",
-        signal: controller.signal,
-      },
-    );
-
-    let responseData: UnhideCommentResponse | null = null;
-
-    try {
-      responseData = (await response.json()) as UnhideCommentResponse;
-    } catch (error) {
-      if (timedOut) {
-        throw error;
-      }
-
-      responseData = null;
-    }
-
-    if (!response.ok) {
-      throw new Error(
-        responseData?.message ||
-          responseData?.error ||
-          `Unable to unhide comment. Server returned ${response.status}.`,
-      );
-    }
-
-    return (
-      responseData ?? {
-        commentId,
-        hidden: false,
-      }
-    );
-  } catch (error) {
-    if (timedOut) {
-      throw new Error(
-        "The unhide request timed out. The server may still have processed it. Please refresh your hidden comments before trying again.",
-      );
-    }
-
-    if (error instanceof Error) {
-      throw error;
-    }
-
-    throw new Error("Something went wrong while unhiding this comment.");
-  } finally {
-    clearTimeout(timeoutId);
-  }
-};
+import type { HiddenComment } from "@/types/index";
 
 // ─────────────────────────────────────────────
 // MAIN COMPONENT
@@ -267,12 +23,6 @@ const unhideComment = async (
 
 const HiddenComments = () => {
   const router = useRouter();
-
-  const queryClient = useQueryClient();
-
-  // ───────────────────────────────────────────
-  // FETCH HIDDEN COMMENTS
-  // ───────────────────────────────────────────
 
   const {
     data,
@@ -284,40 +34,8 @@ const HiddenComments = () => {
     fetchNextPage,
     isRefetching,
     refetch,
-  } = useInfiniteQuery<
-    HiddenCommentsResponse,
-    Error,
-    InfiniteData<HiddenCommentsResponse>,
-    readonly ["hiddenComments"],
-    string | null
-  >({
-    queryKey: ["hiddenComments"],
-
-    queryFn: ({ pageParam }) =>
-      fetchHiddenComments({
-        cursor: pageParam,
-      }),
-
-    initialPageParam: null,
-
-    getNextPageParam: (lastPage) => {
-      if (lastPage.pagination.hasNextPage && lastPage.pagination.nextCursor) {
-        return lastPage.pagination.nextCursor;
-      }
-
-      return undefined;
-    },
-
-    staleTime: 30 * 1000,
-
-    gcTime: 5 * 60 * 1000,
-
-    refetchOnWindowFocus: false,
-
-    retry: 2,
-
-    retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 5000),
-  });
+  } = useUnhideCommentsInfiniteScroll();
+  const { unhideMutation } = useUnhideCommentsMutation();
 
   // ───────────────────────────────────────────
   // FLATTEN PAGINATED DATA
@@ -325,71 +43,6 @@ const HiddenComments = () => {
 
   const hiddenComments: HiddenComment[] =
     data?.pages.flatMap((page) => page.data) ?? [];
-
-  // ───────────────────────────────────────────
-  // INVALIDATE COMMENT CACHES
-  // ───────────────────────────────────────────
-
-  const invalidateCommentCaches = async (): Promise<void> => {
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: ["comments"],
-      }),
-
-      queryClient.invalidateQueries({
-        queryKey: ["replies"],
-      }),
-
-      queryClient.invalidateQueries({
-        queryKey: ["hiddenComments"],
-      }),
-    ]);
-  };
-
-  // ───────────────────────────────────────────
-  // UNHIDE MUTATION
-  // ───────────────────────────────────────────
-
-  const unhideMutation = useMutation<UnhideCommentResponse, Error, string>({
-    mutationFn: unhideComment,
-
-    onSuccess: async (_response, commentId) => {
-      // Immediately remove the successfully unhidden
-      // comment from the hidden-comments cache.
-
-      queryClient.setQueryData<
-        InfiniteData<HiddenCommentsResponse, string | null>
-      >(["hiddenComments"], (oldData) => {
-        if (!oldData) {
-          return oldData;
-        }
-
-        return {
-          ...oldData,
-
-          pages: oldData.pages.map((page) => ({
-            ...page,
-
-            data: page.data.filter(
-              (comment) => comment.commentId !== commentId,
-            ),
-          })),
-        };
-      });
-
-      // Refresh comments, replies and hidden comments.
-      await invalidateCommentCaches();
-    },
-
-    onError: (error) => {
-      Alert.alert("Unable to unhide comment", error.message, [
-        {
-          text: "OK",
-          style: "default",
-        },
-      ]);
-    },
-  });
 
   // ───────────────────────────────────────────
   // HANDLE UNHIDE COMMENT
