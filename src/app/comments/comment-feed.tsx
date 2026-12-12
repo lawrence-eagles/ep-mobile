@@ -38,6 +38,10 @@ interface HideCommentResponse {
   error?: string;
 }
 
+// ================= CONFIGURATION =================
+
+const HIDE_COMMENT_TIMEOUT_MS = 15_000;
+
 // ================= MAIN COMPONENT =================
 
 export default function CommentScreen() {
@@ -194,8 +198,6 @@ export default function CommentScreen() {
 
   // ================= HIDE COMMENT =================
 
-  const HIDE_COMMENT_TIMEOUT_MS = 15_000;
-
   const handleHideComment = useCallback(
     async (commentId: string): Promise<void> => {
       if (!commentId) {
@@ -256,6 +258,32 @@ export default function CommentScreen() {
         }
       } catch (error) {
         if (timedOut) {
+          /**
+           * The server may have applied the hide operation even though
+           * the client did not receive the response before the deadline.
+           *
+           * Reconcile both comment caches in the background. Do not await
+           * these promises: the mutation must reject promptly so the
+           * action sheet can release its pending/dismissal lock.
+           *
+           * A refetch may happen before the server finishes committing
+           * the hide, so the comment can still appear until a later refresh.
+           */
+          void Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: ["comments"],
+            }),
+
+            queryClient.invalidateQueries({
+              queryKey: ["replies"],
+            }),
+          ]).catch((invalidationError: unknown) => {
+            console.error(
+              "[CommentScreen] Failed to reconcile comment caches after hide timeout:",
+              invalidationError,
+            );
+          });
+
           throw new Error(
             "The hide request timed out. The server may still have processed it. Please check whether the comment is hidden before trying again.",
           );
@@ -266,7 +294,7 @@ export default function CommentScreen() {
         clearTimeout(timeoutId);
       }
     },
-    [API_BASE_URL],
+    [API_BASE_URL, queryClient],
   );
 
   // ================= NAVIGATION ACTIONS =================
