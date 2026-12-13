@@ -208,7 +208,10 @@ export default function CommentScreen() {
       const controller = new AbortController();
 
       let timedOut = false;
-      let timeoutId: ReturnType<typeof setTimeout>;
+
+      // Initialize the timer handle and account for the possibility
+      // that the timeout has not yet been assigned.
+      let timeoutId: ReturnType<typeof setTimeout> | undefined = undefined;
 
       /**
        * Start the deadline before any asynchronous operation.
@@ -329,7 +332,10 @@ export default function CommentScreen() {
 
         throw error;
       } finally {
-        clearTimeout(timeoutId);
+        // Only clear the timer if its handle has been assigned.
+        if (timeoutId !== undefined) {
+          clearTimeout(timeoutId);
+        }
       }
     },
     [API_BASE_URL, queryClient],

@@ -1,5 +1,7 @@
+import { getHiddenCommentsQueryKey } from "@/hooks/useUnhideCommentsInfiniteScroll";
 import { authClient } from "@/lib/auth-client";
 import { getApiBaseUrl } from "@/lib/helpers";
+
 import {
   useMutation,
   useQueryClient,
@@ -21,6 +23,13 @@ const UNHIDE_COMMENT_TIMEOUT_MS = 15000;
 
 export const useUnhideCommentsMutation = () => {
   const queryClient = useQueryClient();
+
+  // Use the same authenticated session source as the
+  // hidden-comments infinite-scroll hook.
+
+  const { data: session } = authClient.useSession();
+
+  const userId = session?.user?.id ?? null;
 
   // ─────────────────────────────────────────────
   // UNHIDE COMMENT
@@ -132,20 +141,30 @@ export const useUnhideCommentsMutation = () => {
   // UNHIDE MUTATION
   // ───────────────────────────────────────────
 
-  const unhideMutation = useMutation<UnhideCommentResponse, Error, string>({
+  const unhideMutation = useMutation<
+    UnhideCommentResponse,
+    Error,
+    string,
+    { userId: string | null }
+  >({
     mutationFn: unhideComment,
 
-    onSuccess: async (_response, commentId) => {
-      // Immediately remove the successfully unhidden
-      // comment from all account-scoped hidden-comments caches.
+    // Capture the account associated with this mutation.
+    // This prevents a session change during the request
+    // from causing another account's cache to be updated.
 
-      queryClient.setQueriesData<
-        InfiniteData<HiddenCommentsResponse, string | null>
-      >(
-        {
-          queryKey: ["hiddenComments"],
-        },
-        (oldData) => {
+    onMutate: () => ({
+      userId,
+    }),
+
+    onSuccess: async (_response, commentId, context) => {
+      // Update only the hidden-comments cache belonging
+      // to the account that initiated this DELETE request.
+
+      if (context?.userId) {
+        queryClient.setQueryData<
+          InfiniteData<HiddenCommentsResponse, string | null>
+        >(getHiddenCommentsQueryKey(context.userId), (oldData) => {
           if (!oldData) {
             return oldData;
           }
@@ -161,10 +180,13 @@ export const useUnhideCommentsMutation = () => {
               ),
             })),
           };
-        },
-      );
+        });
+      }
 
-      // Refresh comments, replies and hidden comments.
+      // Keep prefix invalidation.
+      // This marks matching caches stale without directly
+      // removing the comment from other accounts' caches.
+
       await invalidateCommentCaches();
     },
 
