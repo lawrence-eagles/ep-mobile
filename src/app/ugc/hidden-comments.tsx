@@ -1,6 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { BlurView } from "expo-blur";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
+import { useEffect, useRef } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -24,6 +26,8 @@ import type { HiddenComment } from "@/types/index";
 const HiddenComments = () => {
   const router = useRouter();
 
+  const queryClient = useQueryClient();
+
   const {
     data,
     error,
@@ -35,7 +39,18 @@ const HiddenComments = () => {
     isRefetching,
     refetch,
   } = useUnhideCommentsInfiniteScroll();
+
   const { unhideMutation } = useUnhideCommentsMutation();
+
+  // ───────────────────────────────────────────
+  // TIMEOUT RECONCILIATION TRACKING
+  // ───────────────────────────────────────────
+
+  // Remember the last timeout error that was reconciled.
+  // This prevents repeated cache invalidation when the
+  // component rerenders with the same mutation error.
+
+  const reconciledTimeoutErrorRef = useRef<Error | null>(null);
 
   // ───────────────────────────────────────────
   // FLATTEN PAGINATED DATA
@@ -57,31 +72,65 @@ const HiddenComments = () => {
   };
 
   // ───────────────────────────────────────────
-  // HANDLE REQUEST TIMEOUT RECONCILIATION
+  // HANDLE TIMEOUT RECONCILIATION
   // ───────────────────────────────────────────
 
-  // If an unhide request times out, the server might
-  // still have processed the deletion.
-  //
-  // Reconcile all three caches in the background.
+  useEffect(() => {
+    const mutationError = unhideMutation.error;
 
-  const previousUnhideError = unhideMutation.error;
+    // Only reconcile failed unhide requests caused by
+    // a timeout. Other errors do not require reconciliation.
 
-  if (
-    unhideMutation.isError &&
-    previousUnhideError?.message.includes("timed out")
-  ) {
-    // The mutation's error state remains available to
-    // the Alert above. Reconciliation is also performed
-    // when the user refreshes the screen.
-  }
+    if (
+      !unhideMutation.isError ||
+      !mutationError ||
+      !mutationError.message.toLowerCase().includes("timed out")
+    ) {
+      return;
+    }
+
+    // Do not invalidate the same timeout error more than once.
+
+    if (reconciledTimeoutErrorRef.current === mutationError) {
+      return;
+    }
+
+    reconciledTimeoutErrorRef.current = mutationError;
+
+    // Reconcile all three caches in the background.
+    //
+    // Do not await these promises. The mutation error
+    // handling and error alert must not wait for refetches.
+
+    void Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: ["comments"],
+      }),
+
+      queryClient.invalidateQueries({
+        queryKey: ["replies"],
+      }),
+
+      queryClient.invalidateQueries({
+        queryKey: ["hiddenComments"],
+      }),
+    ]).catch((invalidationError: unknown) => {
+      console.error(
+        "[HiddenComments] Failed to reconcile comment caches after unhide timeout:",
+        invalidationError,
+      );
+    });
+  }, [unhideMutation.error, unhideMutation.isError, queryClient]);
 
   // ───────────────────────────────────────────
   // HANDLE INFINITE SCROLL
   // ───────────────────────────────────────────
 
   const handleLoadMore = (): void => {
-    if (hasNextPage && !isFetchingNextPage && !isLoading && !isError) {
+    if (hasNextPage && !isFetchingNextPage && !isLoading) {
+      // This also allows retrying a failed next-page request.
+      // Do not block this operation merely because isError is true.
+
       void fetchNextPage();
     }
   };
@@ -323,7 +372,11 @@ const HiddenComments = () => {
 
                     <Pressable
                       onPress={handleLoadMore}
+                      disabled={!hasNextPage || isFetchingNextPage}
                       accessibilityRole="button"
+                      accessibilityState={{
+                        disabled: !hasNextPage || isFetchingNextPage,
+                      }}
                     >
                       <Text style={styles.footerRetryText}>Try again</Text>
                     </Pressable>
