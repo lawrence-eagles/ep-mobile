@@ -15,11 +15,31 @@ const HIDDEN_COMMENTS_PAGE_SIZE = 10;
 
 const FETCH_HIDDEN_COMMENTS_TIMEOUT_MS = 15000;
 
+// ─────────────────────────────────────────────
+// ACCOUNT-SPECIFIC QUERY KEY
+// ─────────────────────────────────────────────
+
+export const getHiddenCommentsQueryKey = (userId: string) =>
+  ["hiddenComments", userId] as const;
+
+// ─────────────────────────────────────────────
+// FETCH HIDDEN COMMENTS
+// ─────────────────────────────────────────────
+
 export const useUnhideCommentsInfiniteScroll = () => {
-  // ─────────────────────────────────────────────
+  // ───────────────────────────────────────────
+  // AUTHENTICATED USER
+  // ───────────────────────────────────────────
+
+  const { data: session, isPending: isSessionPending } =
+    authClient.useSession();
+
+  const userId = session?.user?.id;
+
+  // ───────────────────────────────────────────
   // FETCH HIDDEN COMMENTS
   // GET /api/v1/comments-visibility/fetch
-  // ─────────────────────────────────────────────
+  // ───────────────────────────────────────────
 
   const fetchHiddenComments = async ({
     cursor,
@@ -109,17 +129,22 @@ export const useUnhideCommentsInfiniteScroll = () => {
   };
 
   // ───────────────────────────────────────────
-  // FETCH HIDDEN COMMENTS
+  // INFINITE QUERY
   // ───────────────────────────────────────────
 
   const query = useInfiniteQuery<
     HiddenCommentsResponse,
     Error,
     InfiniteData<HiddenCommentsResponse>,
-    readonly ["hiddenComments"],
+    readonly ["hiddenComments", string],
     string | null
   >({
-    queryKey: ["hiddenComments"],
+    // Each authenticated account gets its own cache.
+    queryKey: getHiddenCommentsQueryKey(userId ?? ""),
+
+    // Do not fetch until the authentication session
+    // has finished loading and a user is authenticated.
+    enabled: !isSessionPending && Boolean(userId),
 
     queryFn: ({ pageParam }) =>
       fetchHiddenComments({

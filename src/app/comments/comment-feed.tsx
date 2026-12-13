@@ -4,6 +4,7 @@ import ErrorScreen from "@/components/Error";
 import { useCommentsCrudMutations } from "@/hooks/useCommentsCrudMutations";
 import { useCommentsInfiniteScroll } from "@/hooks/useCommentsInfiniteScroll";
 import { useCommentsMutations } from "@/hooks/useCommentsMutations";
+import { getHiddenCommentsQueryKey } from "@/hooks/useUnhideCommentsInfiniteScroll";
 import { authClient } from "@/lib/auth-client";
 import { getEnv } from "@/lib/env";
 import type { Comment, SelectedCommentAction } from "@/types";
@@ -210,6 +211,11 @@ export default function CommentScreen() {
         throw new Error("Your session has expired. Please sign in again.");
       }
 
+      // Capture the authenticated user's ID so the correct account-specific
+      // hidden-comments cache can be invalidated if the request times out.
+      const { data: session } = await authClient.getSession();
+      const userId = session?.user?.id;
+
       const baseUrl = API_BASE_URL.replace(/\/+$/, "");
       const controller = new AbortController();
 
@@ -262,14 +268,15 @@ export default function CommentScreen() {
            * The server may have applied the hide operation even though
            * the client did not receive the response before the deadline.
            *
-           * Reconcile both comment caches in the background. Do not await
-           * these promises: the mutation must reject promptly so the
-           * action sheet can release its pending/dismissal lock.
+           * Reconcile the comments, replies, and account-specific
+           * hidden-comments caches in the background. Do not await these
+           * promises: the mutation must reject promptly so the action
+           * sheet can release its pending/dismissal lock.
            *
            * A refetch may happen before the server finishes committing
            * the hide, so the comment can still appear until a later refresh.
            */
-          void Promise.all([
+          const invalidationPromises = [
             queryClient.invalidateQueries({
               queryKey: ["comments"],
             }),
@@ -277,12 +284,24 @@ export default function CommentScreen() {
             queryClient.invalidateQueries({
               queryKey: ["replies"],
             }),
-          ]).catch((invalidationError: unknown) => {
-            console.error(
-              "[CommentScreen] Failed to reconcile comment caches after hide timeout:",
-              invalidationError,
+          ];
+
+          if (userId) {
+            invalidationPromises.push(
+              queryClient.invalidateQueries({
+                queryKey: getHiddenCommentsQueryKey(userId),
+              }),
             );
-          });
+          }
+
+          void Promise.all(invalidationPromises).catch(
+            (invalidationError: unknown) => {
+              console.error(
+                "[CommentScreen] Failed to reconcile comment caches after hide timeout:",
+                invalidationError,
+              );
+            },
+          );
 
           throw new Error(
             "The hide request timed out. The server may still have processed it. Please check whether the comment is hidden before trying again.",
