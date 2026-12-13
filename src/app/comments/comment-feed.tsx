@@ -204,23 +204,45 @@ export default function CommentScreen() {
         throw new Error("Invalid comment ID.");
       }
 
-      const cookies = await authClient.getCookie();
-
-      if (!cookies) {
-        throw new Error("Your session has expired. Please sign in again.");
-      }
-
       const baseUrl = API_BASE_URL.replace(/\/+$/, "");
       const controller = new AbortController();
 
       let timedOut = false;
 
-      const timeoutId = setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, HIDE_COMMENT_TIMEOUT_MS);
+      // Initialize the timer handle and account for the possibility
+      // that the timeout has not yet been assigned.
+      let timeoutId: ReturnType<typeof setTimeout> | undefined = undefined;
 
-      try {
+      /**
+       * Start the deadline before any asynchronous operation.
+       *
+       * This ensures cookie retrieval, the HTTP request, and
+       * response-body parsing are all covered by the same deadline.
+       */
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+
+          reject(new Error("Hide comment request timed out."));
+        }, HIDE_COMMENT_TIMEOUT_MS);
+      });
+
+      /**
+       * Perform the complete hide operation.
+       */
+      const hideOperation = (async (): Promise<void> => {
+        const cookies = await authClient.getCookie();
+
+        // Do not continue if the overall deadline has expired.
+        if (timedOut) {
+          throw new Error("Hide comment request timed out.");
+        }
+
+        if (!cookies) {
+          throw new Error("Your session has expired. Please sign in again.");
+        }
+
         const response = await fetch(
           `${baseUrl}/api/v1/comments/${encodeURIComponent(commentId)}/hide`,
           {
@@ -245,8 +267,12 @@ export default function CommentScreen() {
             throw error;
           }
 
-          // A non-JSON response can still be handled using the HTTP status.
+          // A non-JSON response can still be handled using HTTP status.
           responseData = null;
+        }
+
+        if (timedOut) {
+          throw new Error("Hide comment request timed out.");
         }
 
         if (!response.ok || responseData?.hidden === false) {
@@ -256,20 +282,27 @@ export default function CommentScreen() {
               `Failed to hide comment. Server returned ${response.status}.`,
           );
         }
+      })();
+
+      try {
+        // The timeout applies to the entire operation, not just fetch().
+        await Promise.race([hideOperation, timeoutPromise]);
       } catch (error) {
         if (timedOut) {
           /**
            * The server may have applied the hide operation even though
            * the client did not receive the response before the deadline.
            *
-           * Reconcile both comment caches in the background. Do not await
-           * these promises: the mutation must reject promptly so the
-           * action sheet can release its pending/dismissal lock.
+           * Reconcile comments, replies, and every account-scoped
+           * hidden-comments cache in the background.
+           *
+           * Do not await these promises. The mutation must reject
+           * promptly so the action sheet can release its pending lock.
            *
            * A refetch may happen before the server finishes committing
-           * the hide, so the comment can still appear until a later refresh.
+           * the hide, so the comment may still appear until a later refresh.
            */
-          void Promise.all([
+          const invalidationPromises: Promise<void>[] = [
             queryClient.invalidateQueries({
               queryKey: ["comments"],
             }),
@@ -277,12 +310,20 @@ export default function CommentScreen() {
             queryClient.invalidateQueries({
               queryKey: ["replies"],
             }),
-          ]).catch((invalidationError: unknown) => {
-            console.error(
-              "[CommentScreen] Failed to reconcile comment caches after hide timeout:",
-              invalidationError,
-            );
-          });
+
+            queryClient.invalidateQueries({
+              queryKey: ["hiddenComments"],
+            }),
+          ];
+
+          void Promise.all(invalidationPromises).catch(
+            (invalidationError: unknown) => {
+              console.error(
+                "[CommentScreen] Failed to reconcile comment caches after hide timeout:",
+                invalidationError,
+              );
+            },
+          );
 
           throw new Error(
             "The hide request timed out. The server may still have processed it. Please check whether the comment is hidden before trying again.",
@@ -291,7 +332,10 @@ export default function CommentScreen() {
 
         throw error;
       } finally {
-        clearTimeout(timeoutId);
+        // Only clear the timer if its handle has been assigned.
+        if (timeoutId !== undefined) {
+          clearTimeout(timeoutId);
+        }
       }
     },
     [API_BASE_URL, queryClient],

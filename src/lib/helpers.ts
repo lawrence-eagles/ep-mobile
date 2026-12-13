@@ -18,6 +18,7 @@ const API_BASE_URL = (process.env.EXPO_PUBLIC_BACKEND_URL ?? "").replace(
 // ================= HELPERS =================
 
 import { Alert, Linking } from "react-native";
+import { getEnv } from "./env";
 
 // ================= SLUG HELPER =================
 
@@ -164,3 +165,18 @@ export async function unblockUserRequest(
 
   return responseData;
 }
+
+// ─────────────────────────────────────────────
+// HELPER FUNCTIONS
+// ─────────────────────────────────────────────
+
+export const getApiBaseUrl = (): string => {
+  const API_BASE_URL = getEnv().BACKEND_URL;
+  const baseUrl = API_BASE_URL?.replace(/\/+$/, "");
+
+  if (!baseUrl) {
+    throw new Error("API server configuration is missing.");
+  }
+
+  return baseUrl;
+};

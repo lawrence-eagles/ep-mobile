@@ -147,3 +147,40 @@ export interface UnblockUserResponse {
     wasBlocked: boolean;
   };
 }
+
+// ─────────────────────────────────────────────
+// HIDDEN COMMENTS TYPES
+// ─────────────────────────────────────────────
+
+export interface HiddenComment {
+  commentId: string;
+  content: string;
+  createdAt: string;
+  hiddenAt: string;
+  userId: string | null;
+  username: string | null;
+  userImage: string | null;
+}
+
+interface HiddenCommentsPagination {
+  limit: number;
+  hasNextPage: boolean;
+  nextCursor: string | null;
+}
+
+export interface HiddenCommentsResponse {
+  message: string;
+  data: HiddenComment[];
+  pagination: HiddenCommentsPagination;
+}
+
+export interface UnhideCommentResponse {
+  message?: string;
+  error?: string;
+  commentId?: string;
+  hidden?: boolean;
+}
+
+export interface HiddenCommentsPageParams {
+  cursor: string | null;
+}

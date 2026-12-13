@@ -1,3 +1,6 @@
+import { getHiddenCommentsQueryKey } from "@/hooks/useUnhideCommentsInfiniteScroll";
+import { authClient } from "@/lib/auth-client";
+
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { BlurView } from "expo-blur";
 import * as Clipboard from "expo-clipboard";
@@ -115,6 +118,7 @@ interface SheetOwnership {
 interface HideMutationVariables {
   commentId: string;
   generation: number;
+  userId: string | null;
 }
 
 /**
@@ -194,6 +198,14 @@ const CommentActionSheet = ({
   const router = useRouter();
 
   const queryClient = useQueryClient();
+
+  // ==========================================================
+  // AUTHENTICATED USER
+  // ==========================================================
+
+  const { data: session } = authClient.useSession();
+
+  const userId = session?.user?.id ?? null;
 
   const { width, height } = useWindowDimensions();
 
@@ -380,11 +392,14 @@ const CommentActionSheet = ({
          * Always invalidate matching queries, even if the original
          * action sheet no longer owns the UI.
          *
+         * Invalidate the account-specific hidden-comments cache
+         * belonging to the user who initiated this mutation.
+         *
          * A failed or stalled refetch cannot keep the mutation
          * pending because this promise is not awaited.
          */
 
-        void Promise.all([
+        const invalidationPromises = [
           queryClient.invalidateQueries({
             queryKey: ["comments"],
           }),
@@ -392,7 +407,17 @@ const CommentActionSheet = ({
           queryClient.invalidateQueries({
             queryKey: ["replies"],
           }),
-        ]).catch((error: unknown) => {
+        ];
+
+        if (variables.userId) {
+          invalidationPromises.push(
+            queryClient.invalidateQueries({
+              queryKey: getHiddenCommentsQueryKey(variables.userId),
+            }),
+          );
+        }
+
+        void Promise.all(invalidationPromises).catch((error: unknown) => {
           console.error(
             "[CommentActionSheet] Background comment cache refresh failed:",
             error,
@@ -604,6 +629,10 @@ const CommentActionSheet = ({
      * Capture the ownership generation and comment ID at the exact
      * moment the mutation is submitted.
      *
+     * Also capture the authenticated user ID so the successful
+     * mutation invalidates the correct account's hidden-comments cache,
+     * even if the authenticated account changes before completion.
+     *
      * These values survive offline pauses and later prop changes.
      */
     const ownership = sheetOwnershipRef.current;
@@ -615,8 +644,9 @@ const CommentActionSheet = ({
     hideCommentMutation.mutate({
       commentId,
       generation: ownership.generation,
+      userId,
     });
-  }, [hideCommentMutation, isProcessing, commentId]);
+  }, [hideCommentMutation, isProcessing, commentId, userId]);
 
   // ==========================================================
   // EXECUTE BLOCK USER OPERATION
