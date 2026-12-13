@@ -137,27 +137,32 @@ export const useUnhideCommentsMutation = () => {
 
     onSuccess: async (_response, commentId) => {
       // Immediately remove the successfully unhidden
-      // comment from the hidden-comments cache.
+      // comment from all account-scoped hidden-comments caches.
 
-      queryClient.setQueryData<
+      queryClient.setQueriesData<
         InfiniteData<HiddenCommentsResponse, string | null>
-      >(["hiddenComments"], (oldData) => {
-        if (!oldData) {
-          return oldData;
-        }
+      >(
+        {
+          queryKey: ["hiddenComments"],
+        },
+        (oldData) => {
+          if (!oldData) {
+            return oldData;
+          }
 
-        return {
-          ...oldData,
+          return {
+            ...oldData,
 
-          pages: oldData.pages.map((page) => ({
-            ...page,
+            pages: oldData.pages.map((page) => ({
+              ...page,
 
-            data: page.data.filter(
-              (comment) => comment.commentId !== commentId,
-            ),
-          })),
-        };
-      });
+              data: page.data.filter(
+                (comment) => comment.commentId !== commentId,
+              ),
+            })),
+          };
+        },
+      );
 
       // Refresh comments, replies and hidden comments.
       await invalidateCommentCaches();

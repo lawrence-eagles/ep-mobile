@@ -127,9 +127,10 @@ const HiddenComments = () => {
   // ───────────────────────────────────────────
 
   const handleLoadMore = (): void => {
-    if (hasNextPage && !isFetchingNextPage && !isLoading) {
+    if (hasNextPage && !isFetchingNextPage && !isRefetching && !isLoading) {
       // This also allows retrying a failed next-page request.
       // Do not block this operation merely because isError is true.
+      // Prevent pagination from interrupting an ongoing refetch.
 
       void fetchNextPage();
     }

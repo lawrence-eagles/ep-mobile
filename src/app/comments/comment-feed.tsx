@@ -4,7 +4,6 @@ import ErrorScreen from "@/components/Error";
 import { useCommentsCrudMutations } from "@/hooks/useCommentsCrudMutations";
 import { useCommentsInfiniteScroll } from "@/hooks/useCommentsInfiniteScroll";
 import { useCommentsMutations } from "@/hooks/useCommentsMutations";
-import { getHiddenCommentsQueryKey } from "@/hooks/useUnhideCommentsInfiniteScroll";
 import { authClient } from "@/lib/auth-client";
 import { getEnv } from "@/lib/env";
 import type { Comment, SelectedCommentAction } from "@/types";
@@ -205,28 +204,42 @@ export default function CommentScreen() {
         throw new Error("Invalid comment ID.");
       }
 
-      const cookies = await authClient.getCookie();
-
-      if (!cookies) {
-        throw new Error("Your session has expired. Please sign in again.");
-      }
-
-      // Capture the authenticated user's ID so the correct account-specific
-      // hidden-comments cache can be invalidated if the request times out.
-      const { data: session } = await authClient.getSession();
-      const userId = session?.user?.id;
-
       const baseUrl = API_BASE_URL.replace(/\/+$/, "");
       const controller = new AbortController();
 
       let timedOut = false;
+      let timeoutId: ReturnType<typeof setTimeout>;
 
-      const timeoutId = setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, HIDE_COMMENT_TIMEOUT_MS);
+      /**
+       * Start the deadline before any asynchronous operation.
+       *
+       * This ensures cookie retrieval, the HTTP request, and
+       * response-body parsing are all covered by the same deadline.
+       */
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
 
-      try {
+          reject(new Error("Hide comment request timed out."));
+        }, HIDE_COMMENT_TIMEOUT_MS);
+      });
+
+      /**
+       * Perform the complete hide operation.
+       */
+      const hideOperation = (async (): Promise<void> => {
+        const cookies = await authClient.getCookie();
+
+        // Do not continue if the overall deadline has expired.
+        if (timedOut) {
+          throw new Error("Hide comment request timed out.");
+        }
+
+        if (!cookies) {
+          throw new Error("Your session has expired. Please sign in again.");
+        }
+
         const response = await fetch(
           `${baseUrl}/api/v1/comments/${encodeURIComponent(commentId)}/hide`,
           {
@@ -251,8 +264,12 @@ export default function CommentScreen() {
             throw error;
           }
 
-          // A non-JSON response can still be handled using the HTTP status.
+          // A non-JSON response can still be handled using HTTP status.
           responseData = null;
+        }
+
+        if (timedOut) {
+          throw new Error("Hide comment request timed out.");
         }
 
         if (!response.ok || responseData?.hidden === false) {
@@ -262,21 +279,27 @@ export default function CommentScreen() {
               `Failed to hide comment. Server returned ${response.status}.`,
           );
         }
+      })();
+
+      try {
+        // The timeout applies to the entire operation, not just fetch().
+        await Promise.race([hideOperation, timeoutPromise]);
       } catch (error) {
         if (timedOut) {
           /**
            * The server may have applied the hide operation even though
            * the client did not receive the response before the deadline.
            *
-           * Reconcile the comments, replies, and account-specific
-           * hidden-comments caches in the background. Do not await these
-           * promises: the mutation must reject promptly so the action
-           * sheet can release its pending/dismissal lock.
+           * Reconcile comments, replies, and every account-scoped
+           * hidden-comments cache in the background.
+           *
+           * Do not await these promises. The mutation must reject
+           * promptly so the action sheet can release its pending lock.
            *
            * A refetch may happen before the server finishes committing
-           * the hide, so the comment can still appear until a later refresh.
+           * the hide, so the comment may still appear until a later refresh.
            */
-          const invalidationPromises = [
+          const invalidationPromises: Promise<void>[] = [
             queryClient.invalidateQueries({
               queryKey: ["comments"],
             }),
@@ -284,15 +307,11 @@ export default function CommentScreen() {
             queryClient.invalidateQueries({
               queryKey: ["replies"],
             }),
-          ];
 
-          if (userId) {
-            invalidationPromises.push(
-              queryClient.invalidateQueries({
-                queryKey: getHiddenCommentsQueryKey(userId),
-              }),
-            );
-          }
+            queryClient.invalidateQueries({
+              queryKey: ["hiddenComments"],
+            }),
+          ];
 
           void Promise.all(invalidationPromises).catch(
             (invalidationError: unknown) => {
