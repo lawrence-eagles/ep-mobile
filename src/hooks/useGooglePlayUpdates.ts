@@ -52,6 +52,112 @@ export function useGooglePlayUpdates() {
   const checkRequestRef = useRef(0);
 
   // ---------------------------------------------------------------------------
+  // Complete downloaded flexible update
+  // ---------------------------------------------------------------------------
+
+  const installDownloadedUpdate = useCallback(async (): Promise<void> => {
+    if (!googlePlayUpdates.isSupported()) {
+      return;
+    }
+
+    if (installingRef.current || !mountedRef.current) {
+      return;
+    }
+
+    installingRef.current = true;
+
+    const lifecycleId = lifecycleRef.current;
+
+    const isCurrentLifecycle = () =>
+      mountedRef.current && lifecycleRef.current === lifecycleId;
+
+    try {
+      setStatus("installing");
+
+      const completed = await googlePlayUpdates.completeFlexible();
+
+      if (!isCurrentLifecycle()) {
+        return;
+      }
+
+      if (!completed) {
+        setStatus("ready");
+
+        Alert.alert(
+          "Installation failed",
+          "Eaglespress could not complete the downloaded update. Please try again.",
+          [
+            {
+              text: "Cancel",
+              style: "cancel",
+            },
+            {
+              text: "Try again",
+              onPress: () => {
+                void installDownloadedUpdate();
+              },
+            },
+          ],
+        );
+      }
+
+      // On success, Google Play normally restarts the application.
+    } catch (error) {
+      console.error("[Google Play Update] Installation failed:", error);
+
+      if (isCurrentLifecycle()) {
+        setStatus("ready");
+
+        Alert.alert(
+          "Installation failed",
+          "Eaglespress could not install the downloaded update. Please try again.",
+          [
+            {
+              text: "Cancel",
+              style: "cancel",
+            },
+            {
+              text: "Try again",
+              onPress: () => {
+                void installDownloadedUpdate();
+              },
+            },
+          ],
+        );
+      }
+    } finally {
+      installingRef.current = false;
+    }
+  }, []);
+
+  // ---------------------------------------------------------------------------
+  // Show downloaded update installation prompt
+  // ---------------------------------------------------------------------------
+
+  const showUpdateReadyPrompt = useCallback(() => {
+    if (!mountedRef.current) {
+      return;
+    }
+
+    Alert.alert(
+      "Eaglespress update ready",
+      "The latest update has been downloaded. Restart Eaglespress to finish installing it.",
+      [
+        {
+          text: "Later",
+          style: "cancel",
+        },
+        {
+          text: "Restart now",
+          onPress: () => {
+            void installDownloadedUpdate();
+          },
+        },
+      ],
+    );
+  }, [installDownloadedUpdate]);
+
+  // ---------------------------------------------------------------------------
   // Update availability check
   // ---------------------------------------------------------------------------
 
@@ -133,6 +239,10 @@ export function useGooglePlayUpdates() {
           flexibleUpdateStartedRef.current = true;
           setStatus("ready");
 
+          // Restore the installation action when the downloaded update
+          // is discovered through an availability check.
+          showUpdateReadyPrompt();
+
           return;
         }
 
@@ -144,6 +254,15 @@ export function useGooglePlayUpdates() {
           if (!info.updateAvailable) {
             flexibleUpdateStartedRef.current = false;
             setStatus("idle");
+          } else {
+            // The update is available, but it is neither in progress
+            // nor ready to install. Leave the checking state.
+            //
+            // Preserve the downloading state if a flexible update
+            // was already started.
+            setStatus(
+              flexibleUpdateStartedRef.current ? "downloading" : "idle",
+            );
           }
 
           return;
@@ -256,87 +375,8 @@ export function useGooglePlayUpdates() {
         }
       }
     },
-    [],
+    [showUpdateReadyPrompt],
   );
-
-  // ---------------------------------------------------------------------------
-  // Complete downloaded flexible update
-  // ---------------------------------------------------------------------------
-
-  const installDownloadedUpdate = useCallback(async (): Promise<void> => {
-    if (!googlePlayUpdates.isSupported()) {
-      return;
-    }
-
-    if (installingRef.current || !mountedRef.current) {
-      return;
-    }
-
-    installingRef.current = true;
-
-    const lifecycleId = lifecycleRef.current;
-
-    const isCurrentLifecycle = () =>
-      mountedRef.current && lifecycleRef.current === lifecycleId;
-
-    try {
-      setStatus("installing");
-
-      const completed = await googlePlayUpdates.completeFlexible();
-
-      if (!isCurrentLifecycle()) {
-        return;
-      }
-
-      if (!completed) {
-        setStatus("ready");
-
-        Alert.alert(
-          "Installation failed",
-          "Eaglespress could not complete the downloaded update. Please try again.",
-          [
-            {
-              text: "Cancel",
-              style: "cancel",
-            },
-            {
-              text: "Try again",
-              onPress: () => {
-                void installDownloadedUpdate();
-              },
-            },
-          ],
-        );
-      }
-
-      // On success, Google Play normally restarts the application.
-    } catch (error) {
-      console.error("[Google Play Update] Installation failed:", error);
-
-      if (isCurrentLifecycle()) {
-        setStatus("ready");
-
-        Alert.alert(
-          "Installation failed",
-          "Eaglespress could not install the downloaded update. Please try again.",
-          [
-            {
-              text: "Cancel",
-              style: "cancel",
-            },
-            {
-              text: "Try again",
-              onPress: () => {
-                void installDownloadedUpdate();
-              },
-            },
-          ],
-        );
-      }
-    } finally {
-      installingRef.current = false;
-    }
-  }, []);
 
   // ---------------------------------------------------------------------------
   // Flexible update downloaded notification
@@ -350,23 +390,8 @@ export function useGooglePlayUpdates() {
     flexibleUpdateStartedRef.current = true;
     setStatus("ready");
 
-    Alert.alert(
-      "Eaglespress update ready",
-      "The latest update has been downloaded. Restart Eaglespress to finish installing it.",
-      [
-        {
-          text: "Later",
-          style: "cancel",
-        },
-        {
-          text: "Restart now",
-          onPress: () => {
-            void installDownloadedUpdate();
-          },
-        },
-      ],
-    );
-  }, [installDownloadedUpdate]);
+    showUpdateReadyPrompt();
+  }, [showUpdateReadyPrompt]);
 
   // ---------------------------------------------------------------------------
   // Update cancellation notification
