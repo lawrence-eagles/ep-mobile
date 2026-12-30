@@ -341,4 +341,5 @@ Steps to upgrade expo
 6. run npm ls expo expo-router expo-symbols. You should now seen the updated SDK without invalid warnings.
 7. check dependency compactability by running: npx expo install --check
 8. Run full diagnosic: npx expo-doctor
+Note you may need to manually update expo and react-native first in worst case.
  -->
