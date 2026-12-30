@@ -1,4 +1,5 @@
 import { useAuth } from "@/hooks/useAuth";
+import { useGooglePlayUpdates } from "@/hooks/useGooglePlayUpdates";
 import { requestNotificationPermission } from "@/lib/requestNotificationPermission";
 import { sendTokenToBackend } from "@/lib/sendTokenToBackend";
 import { getApp } from "@react-native-firebase/app";
@@ -24,6 +25,8 @@ const queryClient = new QueryClient();
 
 export default function RootLayout() {
   const { isAuthenticated, user } = useAuth();
+
+  useGooglePlayUpdates(); // check for update
 
   // ✅ User-scoped deduplication key
   const lastRegisteredKeyRef = useRef<string | null>(null);

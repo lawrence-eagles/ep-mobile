@@ -330,3 +330,15 @@ npx expo install react-native-svg
 npm dedupe
 npx expo-doctor
  -->
+
+<!--
+Steps to upgrade expo
+1. create git brach. Also add to staging and commit
+2. delete node modules and package-lock.json
+3. run npm install
+4. run npx expo install --fix
+5. run npm dedupe
+6. run npm ls expo expo-router expo-symbols. You should now seen the updated SDK without invalid warnings.
+7. check dependency compactability by running: npx expo install --check
+8. Run full diagnosic: npx expo-doctor
+ -->
