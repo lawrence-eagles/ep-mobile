@@ -323,3 +323,23 @@ SHA1 Fingerprint    FC:AF:16:79:0C:C3:8E:80:14:8A:C1:BF:8B:A6:84:B4:2F:C9:3F:FE
 SHA256 Fingerprint  89:2A:5D:EB:92:F8:64:9A:ED:1B:77:CB:B2:11:6B:28:4F:62:80:F7:7A:45:94:13:21:E1:45:AF:83:93:17:9B
 Updated             40 seconds ago
  -->
+
+<!--
+npx expo install --fix
+npx expo install react-native-svg
+npm dedupe
+npx expo-doctor
+ -->
+
+<!--
+Steps to upgrade expo
+1. create git brach. Also add to staging and commit
+2. delete node modules and package-lock.json
+3. run npm install
+4. run npx expo install --fix
+5. run npm dedupe
+6. run npm ls expo expo-router expo-symbols. You should now seen the updated SDK without invalid warnings.
+7. check dependency compactability by running: npx expo install --check
+8. Run full diagnosic: npx expo-doctor
+Note you may need to manually update expo and react-native first in worst case.
+ -->

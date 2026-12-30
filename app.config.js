@@ -7,6 +7,7 @@ export default {
     icon: "./assets/images/eaglespress-icon.png",
     scheme: "eaglespress",
     userInterfaceStyle: "automatic",
+    newArchEnabled: true,
     ios: {
       icon: "./assets/images/eaglespress-icon.png",
       bundleIdentifier: "com.anonymous.eaglespress",
